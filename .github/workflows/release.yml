@@ -117,18 +117,24 @@ jobs:
             mingw-w64-ucrt-x86_64-qt6-base
             mingw-w64-ucrt-x86_64-qt6-tools
             mingw-w64-ucrt-x86_64-mupdf
+            mingw-w64-ucrt-x86_64-poppler-qt6
+            mingw-w64-ucrt-x86_64-poppler-data
             zip
 
       - name: Build
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          args=()
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            args+=("-DCANVASPDF_VERSION=${GITHUB_REF_NAME#v}")
+          fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "${args[@]}"
           cmake --build build
 
       - name: Collect runtime files
         run: |
           set -euo pipefail
           rm -rf dist && mkdir dist
-          cp build/CanvasPDF.exe dist/
+          cp build/CanvasPDF.exe build/update.ps1 dist/
           # Qt platform plugins, styles and image formats.
           # The MSYS2 tool name varies between Qt releases; use whichever exists.
           deployqt="$(command -v windeployqt-qt6 || command -v windeployqt)"
@@ -137,6 +143,8 @@ jobs:
           ldd dist/CanvasPDF.exe | awk '/ucrt64/ {print $3}' | while read -r dll; do
             cp -n "$dll" dist/ || true
           done
+          mkdir -p dist/share
+          cp -r /ucrt64/share/poppler dist/share/
           cp LICENSE dist/
 
       - name: Zip

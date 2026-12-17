@@ -64,3 +64,16 @@ sed "s|^Exec=CanvasPDF %f|Exec=\"$HOME/.local/bin/CanvasPDF\" %f|" \
 CanvasPDF should now appear in your application menu and be searchable by
 name. It is also registered as a PDF viewer. If it does not appear right
 away, log out and back in so your desktop refreshes its application list.
+## Windows updates
+
+Extract the Windows release into a writable folder and run CanvasPDF.exe.
+Starting with 0.2.2, click **Update** on the toolbar to check for a newer
+stable GitHub release. CanvasPDF downloads and verifies the package, then
+asks before closing and restarting. Finish any work first. Pins and drawings
+do not survive a restart. The updater uses Windows PowerShell.
+
+## Page counters
+
+Use **Counters** on the toolbar to show or hide the right panel. Each row
+shows the current page's pin count and the counter name. Select a row to
+switch counters. The All pages and This page controls scope pin navigation.

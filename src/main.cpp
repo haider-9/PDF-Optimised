@@ -1,3 +1,5 @@
+#include <QProcess>
+#include <QSignalBlocker>
 
 #include <QApplication>
 #include <QClipboard>
@@ -71,8 +73,13 @@
 
 #include <mupdf/fitz.h>
 
+#ifdef Q_OS_WIN
+#include <poppler-qt6.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
+#include <memory>
 #include <utility>
 #include <cmath>
 
@@ -509,6 +516,16 @@ public slots:
             return;
         }
 
+#ifdef Q_OS_WIN
+        rasterDocument = Poppler::Document::load(path);
+        if (rasterDocument
+            && (rasterDocument->isLocked() || rasterDocument->numPages() != pageCount))
+            rasterDocument.reset();
+        if (rasterDocument) {
+            rasterDocument->setRenderHint(Poppler::Document::Antialiasing);
+            rasterDocument->setRenderHint(Poppler::Document::TextAntialiasing);
+        }
+#endif
         emit documentOpened(pageCount, path, id);
     }
 
@@ -517,6 +534,9 @@ public slots:
         if (!ctx)
             return;
 
+#ifdef Q_OS_WIN
+        rasterDocument.reset();
+#endif
         prefetchQueue.clear();
         dropDisplayLists();
 
@@ -559,6 +579,13 @@ public slots:
             if (id != latestRequest.load() || m_cookie.abort != 0)
                 return;
         }
+
+#ifdef Q_OS_WIN
+        if (rasterDocument) {
+            renderPass(pageIndex, finalScale, id, false);
+            return;
+        }
+#endif
 
         // Parsing the page is done once; later zooms only rasterize.
         displayListFor(pageIndex);
@@ -825,36 +852,44 @@ public slots:
             const int w = box.x1 - box.x0;
             const int h = box.y1 - box.y0;
 
-            // MuPDF draws straight into the image's own buffer, so the page
-            // is never copied after rendering.
-            image = QImage(w, h, QImage::Format_RGB888);
-            if (image.isNull())
-                fz_throw(ctx, FZ_ERROR_GENERIC, "Not enough memory");
+#ifdef Q_OS_WIN
+            // Poppler renders complex CAD sheets that can be obscured by
+            // large black shapes in the Windows MuPDF rasterizer.
+            if (rasterDocument)
+                image = rasterizeWithPoppler(pageIndex, scale, w, h);
+#endif
+            if (image.isNull()) {
+                // MuPDF draws straight into the image's own buffer, so the page
+                // is never copied after rendering.
+                image = QImage(w, h, QImage::Format_RGB888);
+                if (image.isNull())
+                    fz_throw(ctx, FZ_ERROR_GENERIC, "Not enough memory");
 
-            pix = fz_new_pixmap_with_data(
-                ctx,
-                fz_device_rgb(ctx),
-                w,
-                h,
-                nullptr,
-                0,
-                image.bytesPerLine(),
-                image.bits()
-            );
-            fz_clear_pixmap_with_value(ctx, pix, 0xff);
+                pix = fz_new_pixmap_with_data(
+                    ctx,
+                    fz_device_rgb(ctx),
+                    w,
+                    h,
+                    nullptr,
+                    0,
+                    image.bytesPerLine(),
+                    image.bits()
+                );
+                fz_clear_pixmap_with_value(ctx, pix, 0xff);
 
-            const fz_matrix transform = fz_concat(
-                ctm,
-                fz_translate(float(-box.x0), float(-box.y0))
-            );
+                const fz_matrix transform = fz_concat(
+                    ctm,
+                    fz_translate(float(-box.x0), float(-box.y0))
+                );
 
-            device = fz_new_draw_device(ctx, fz_identity, pix);
-            if (list)
-                fz_run_display_list(ctx, list, device, transform,
-                                    fz_infinite_rect, &m_cookie);
-            else
-                fz_run_page(ctx, page, device, transform, &m_cookie);
-            fz_close_device(ctx, device);
+                device = fz_new_draw_device(ctx, fz_identity, pix);
+                if (list)
+                    fz_run_display_list(ctx, list, device, transform,
+                                        fz_infinite_rect, &m_cookie);
+                else
+                    fz_run_page(ctx, page, device, transform, &m_cookie);
+                fz_close_device(ctx, device);
+            }
 
             pixX = box.x0;
             pixY = box.y0;
@@ -905,6 +940,19 @@ signals:
                      quint64 requestId);
 
 private:
+#ifdef Q_OS_WIN
+    QImage rasterizeWithPoppler(int pageIndex, double scale, int width, int height)
+    {
+        const auto page = rasterDocument->page(pageIndex);
+        if (!page)
+            return {};
+
+        const double dpi = 72.0 * scale;
+        return page->renderToImage(dpi, dpi, 0, 0, width, height);
+    }
+
+    std::unique_ptr<Poppler::Document> rasterDocument;
+#endif
     fz_context *ctx = nullptr;
     fz_document *doc = nullptr;
     fz_cookie m_cookie{};
@@ -1082,6 +1130,14 @@ public:
     int pinCount() const
     {
         return m_markerOrder.size();
+    }
+
+    QHash<int, int> pageTotals(int page) const
+    {
+        QHash<int, int> totals;
+        for (const auto *marker : m_countMarkers.value(page))
+            ++totals[marker->counter()];
+        return totals;
     }
 
     // Pins of one counter on one page.
@@ -2457,6 +2513,12 @@ public:
         countTotalLabel = new QLabel("No counter", countPanel);
         countTotalLabel->setObjectName("countTotal");
         countTotalLabel->setWordWrap(true);
+        countLayout->addWidget(new QLabel("Counters on this page", countPanel));
+        pageCounters = new QListWidget(countPanel);
+        pageCounters->setMinimumHeight(72);
+        countLayout->addWidget(pageCounters, 1);
+        connect(pageCounters, &QListWidget::currentRowChanged,
+                this, &MainWindow::selectCounterAt);
         countLayout->addWidget(countTotalLabel);
         countLayout->addWidget(counterCombo);
 
@@ -2627,7 +2689,8 @@ public:
         countsToggleButton->setToolTip("Show or hide the counters panel");
         countsToggleButton->setIcon(themeIcon("view-sidebar-right",
                       appStyle->standardIcon(QStyle::SP_FileDialogDetailedView)));
-        countsToggleButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        countsToggleButton->setText("Counters");
+        countsToggleButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         countsToggleButton->setCheckable(true);
         countsToggleButton->setChecked(true);
         connect(countsToggleButton, &QToolButton::toggled,
@@ -2635,6 +2698,24 @@ public:
         connect(countDock, &QDockWidget::visibilityChanged,
                 countsToggleButton, &QToolButton::setChecked);
         toolbar->addWidget(countsToggleButton);
+#ifdef Q_OS_WIN
+        auto *updateAction = toolbar->addAction("Update");
+        connect(updateAction, &QAction::triggered, this, [this] {
+            const QString dir = QCoreApplication::applicationDirPath();
+            QProcess helper;
+            helper.setProgram(qEnvironmentVariable("SystemRoot")
+                              + "/System32/WindowsPowerShell/v1.0/powershell.exe");
+            helper.setWorkingDirectory(QDir::tempPath());
+            helper.setArguments({"-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+                                 "-ExecutionPolicy", "Bypass", "-File",
+                                 QDir::toNativeSeparators(dir + "/update.ps1"),
+                                 CANVASPDF_VERSION, QString::number(QCoreApplication::applicationPid())});
+            if (!QFileInfo::exists(dir + "/update.ps1") || !helper.startDetached())
+                QMessageBox::warning(this, "CanvasPDF", "Could not start the updater.");
+            else
+                statusBar()->showMessage("Checking for updates...", 5000);
+        });
+#endif
 
         zoomLabel = new QLabel("100%", this);
 
@@ -3631,17 +3712,24 @@ private slots:
     {
         counterCombo->blockSignals(true);
         counterCombo->clear();
+        const QSignalBlocker blocker(pageCounters);
+        while (pageCounters->count() > counters.size())
+            delete pageCounters->takeItem(pageCounters->count() - 1);
 
         int index = -1;
         for (int i = 0; i < counters.size(); ++i) {
             QPixmap swatch(12, 12);
             swatch.fill(counters.at(i).color);
             counterCombo->addItem(QIcon(swatch), counters.at(i).name);
+            if (i == pageCounters->count())
+                pageCounters->addItem(counters.at(i).name);
+            pageCounters->item(i)->setIcon(QIcon(swatch));
 
             if (counters.at(i).id == activeCounterId)
                 index = i;
         }
 
+        pageCounters->setCurrentRow(index);
         counterCombo->setCurrentIndex(index);
         counterCombo->setEnabled(!counters.isEmpty());
         removeCounterAction->setEnabled(!counters.isEmpty());
@@ -3652,6 +3740,12 @@ private slots:
     // Updates the counter totals and the marker list for the active counter.
     void refreshCountUi()
     {
+        const auto totals = canvas->pageTotals(currentPage);
+        for (int i = 0; i < pageCounters->count(); ++i) {
+            const auto &counter = counters.at(i);
+            pageCounters->item(i)->setText(QString("%1   %2")
+                .arg(totals.value(counter.id)).arg(counter.name));
+        }
         const CounterDef *active = findCounter(activeCounterId);
         if (!active) {
             countTotalLabel->setText("No counter");
@@ -3976,6 +4070,7 @@ private:
     QSpinBox *pageNumber = nullptr;
     QLabel *zoomLabel = nullptr;
     QLabel *countTotalLabel = nullptr;
+    QListWidget *pageCounters = nullptr;
     QListWidget *markerList = nullptr;
     QLabel *pdfNameLabel = nullptr;
     QToolButton *copyPdfNameButton = nullptr;
