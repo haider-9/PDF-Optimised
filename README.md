@@ -77,3 +77,8 @@ do not survive a restart. The updater uses Windows PowerShell.
 Use **Counters** on the toolbar to show or hide the right panel. Each row
 shows the current page's pin count and the counter name. Select a row to
 switch counters. The All pages and This page controls scope pin navigation.
+
+Drag counter rows up or down to save a custom order. The dropdown and keys
+1–9 follow that order. The bottom list shows every pin on the current page
+in placement order, with its number, class name and color. Click a label to
+select its class and zoom to the pin.

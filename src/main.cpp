@@ -1164,6 +1164,11 @@ public:
         return total;
     }
 
+    QList<CountMarkerItem *> pageMarkers(int page) const
+    {
+        return m_countMarkers.value(page);
+    }
+
     // Pins of one counter on one page, in the order they were placed.
     QList<CountMarkerItem *> markersOn(int page, int counter) const
     {
@@ -2517,8 +2522,22 @@ public:
         pageCounters = new QListWidget(countPanel);
         pageCounters->setMinimumHeight(72);
         countLayout->addWidget(pageCounters, 1);
-        connect(pageCounters, &QListWidget::currentRowChanged,
-                this, &MainWindow::selectCounterAt);
+        pageCounters->setToolTip("Drag counters to reorder them and their 1–9 shortcuts");
+        pageCounters->setDragDropMode(QAbstractItemView::InternalMove);
+        pageCounters->setDefaultDropAction(Qt::MoveAction);
+        connect(pageCounters, &QListWidget::currentItemChanged, this,
+                [this](QListWidgetItem *item) {
+            if (item && item->data(Qt::UserRole).toInt() != activeCounterId)
+                selectCounter(item->data(Qt::UserRole).toInt());
+        });
+        connect(pageCounters->model(), &QAbstractItemModel::rowsMoved, this,
+                [this](const QModelIndex &, int from, int, const QModelIndex &, int to) {
+            // Single selection moves one row. Qt reports the pre-move insertion gap.
+            counters.move(from, to > from ? to - 1 : to);
+            rebuildCounterCombo();
+            refreshCountUi();
+            saveCounters();
+        });
         countLayout->addWidget(countTotalLabel);
         countLayout->addWidget(counterCombo);
 
@@ -2604,6 +2623,23 @@ public:
             button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             countLayout->addWidget(button);
         }
+
+        pageLabelHeading = new QLabel(countPanel);
+        countLayout->addWidget(pageLabelHeading);
+        pageLabels = new QListWidget(countPanel);
+        pageLabels->setMinimumHeight(72);
+        pageLabels->setUniformItemSizes(true);
+        pageLabels->setToolTip("Click a label to zoom to its pin");
+        countLayout->addWidget(pageLabels, 1);
+        connect(pageLabels, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+            const auto markers = canvas->pageMarkers(currentPage);
+            auto *marker = markers.value(pageLabels->row(item));
+            if (marker) {
+                if (marker->counter() != activeCounterId)
+                    selectCounter(marker->counter());
+                showMarker(currentPage, marker);
+            }
+        });
 
         auto *countDock = new QDockWidget("Counters", this);
         countDock->setObjectName("countersDock");
@@ -3723,6 +3759,7 @@ private slots:
             counterCombo->addItem(QIcon(swatch), counters.at(i).name);
             if (i == pageCounters->count())
                 pageCounters->addItem(counters.at(i).name);
+            pageCounters->item(i)->setData(Qt::UserRole, counters.at(i).id);
             pageCounters->item(i)->setIcon(QIcon(swatch));
 
             if (counters.at(i).id == activeCounterId)
@@ -3759,6 +3796,30 @@ private slots:
         }
 
         refreshMarkerList();
+        refreshPageLabels();
+    }
+
+    void refreshPageLabels()
+    {
+        const auto markers = canvas->pageMarkers(currentPage);
+        pageLabelHeading->setText(QString("Labels on page %1 (%2)")
+                                      .arg(currentPage + 1).arg(markers.size()));
+        while (pageLabels->count() > markers.size())
+            delete pageLabels->takeItem(pageLabels->count() - 1);
+        QHash<int, int> counterRows;
+        for (int i = 0; i < counters.size(); ++i)
+            counterRows.insert(counters.at(i).id, i);
+        for (int i = 0; i < markers.size(); ++i) {
+            const auto *marker = markers.at(i);
+            const int row = counterRows.value(marker->counter(), -1);
+            if (i == pageLabels->count())
+                pageLabels->addItem(QString());
+            auto *item = pageLabels->item(i);
+            item->setIcon(counterCombo->itemIcon(row));
+            item->setText(QString("#%1   %2").arg(marker->number())
+                              .arg(row < 0 ? QString("Unknown counter") : counters.at(row).name));
+        }
+        pageLabels->setCurrentRow(markers.indexOf(navMarker));
     }
 
     // The pins the list and the [ ] buttons move through: the whole document,
@@ -3868,6 +3929,7 @@ private slots:
 
         navMarker = marker;
         marker->setHighlighted(true);
+        pageLabels->setCurrentRow(canvas->pageMarkers(currentPage).indexOf(marker));
     }
 
     void showMarker(int page, CountMarkerItem *marker)
@@ -4070,6 +4132,8 @@ private:
     QSpinBox *pageNumber = nullptr;
     QLabel *zoomLabel = nullptr;
     QLabel *countTotalLabel = nullptr;
+    QLabel *pageLabelHeading = nullptr;
+    QListWidget *pageLabels = nullptr;
     QListWidget *pageCounters = nullptr;
     QListWidget *markerList = nullptr;
     QLabel *pdfNameLabel = nullptr;
